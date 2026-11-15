@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 
 import { randomUUID } from 'node:crypto';
+import { realpath } from 'node:fs/promises';
+import { isAbsolute } from 'node:path';
 import { CommanderError } from 'commander';
 import { parseCliArgs } from '@/cli.ts';
 import { loadConfig } from '@/config.ts';
@@ -51,7 +53,12 @@ async function main(): Promise<void> {
   const slack = new SlackClient(config);
 
   if (options.transport === 'stdio') {
-    const server = createServer(config, slack);
+    const root = process.env['SLACK_MCP_DOWNLOAD_ROOT']?.trim();
+    if (root && !isAbsolute(root)) {
+      throw new Error('SLACK_MCP_DOWNLOAD_ROOT must be an absolute directory path.');
+    }
+    const downloadRoot = root ? await realpath(root) : undefined;
+    const server = createServer(config, slack, downloadRoot);
     installShutdown(() => server.close());
     await startStdio(server);
     return;
