@@ -264,7 +264,20 @@ Conversation tools prefer the bot token and fall back to the user token when the
 cannot see the channel — see [Token fallback](#token-fallback).
 
 History and thread messages carry a compact `files` column (`id:mimetype` per
-attachment); pass an id to `get_file` to fetch the bytes.
+attachment); pass an id to `get_file` to fetch the bytes. Supported images return viewable
+image content. Other files return embedded text or binary resources, so clients do not
+need Slack credentials to download a private URL. UTF-8 text files are returned as text;
+other encodings remain byte-preserving binary resources.
+
+`max_bytes` applies to every file type: 5 MiB by default, with a hard maximum of 20 MiB.
+Files known to exceed the requested cap return metadata only. A download that exceeds
+the cap while streaming fails rather than buffering the entire file.
+
+For local clients that need the original file on disk, set `SLACK_MCP_DOWNLOAD_ROOT` to
+an existing absolute directory in the stdio server's environment. Call `get_file` with
+`save_to_disk: true`. It returns the file metadata and a `path` to the unmodified bytes in
+a new private subdirectory. This option is disabled for the HTTP CLI. Delete local copies
+when no longer needed. Only Slack-hosted files can be downloaded with Slack credentials.
 
 **Reactions / Pins / Bookmarks**
 

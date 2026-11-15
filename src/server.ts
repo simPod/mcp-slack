@@ -24,6 +24,7 @@ const SERVER_VERSION: string = packageJson.version;
 export function createServer(
   config: Config,
   slack: SlackClient = new SlackClient(config),
+  downloadRoot?: string,
 ): McpServer {
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
   const deps: ToolDeps = { slack, config };
@@ -35,7 +36,7 @@ export function createServer(
   registerBookmarkTools(server, deps);
   registerUserTools(server, deps);
   registerSearchTools(server, deps);
-  registerFileTools(server, deps);
+  registerFileTools(server, deps, downloadRoot);
 
   return server;
 }
