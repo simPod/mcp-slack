@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { realpath } from 'node:fs/promises';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { FilesUploadV2Arguments } from '@slack/web-api';
 import { registerTool, rawToolResult } from '@/tools/registry.ts';
@@ -21,6 +21,7 @@ interface RawFileInfo {
   permalink?: string;
   url_private?: string;
   url_private_download?: string;
+  is_external?: boolean;
   channels?: string[];
   groups?: string[];
   ims?: string[];
@@ -34,12 +35,13 @@ interface FileInfoResult {
   file?: RawFileInfo;
 }
 
-/** Default cap on bytes inlined as image content, to protect the context. */
+/** Bound all embedded content, including files that are not images. */
 const DEFAULT_MAX_BYTES = 5 * 1024 * 1024;
+const MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
 
 /**
- * Mimetypes Claude can render as an image content block. Other image types
- * (e.g. `image/svg+xml`, `image/tiff`) fall back to metadata + a download URL.
+ * Mimetypes renderable as an image content block. Other files are embedded
+ * as text or binary resources without exposing Slack credentials.
  */
 const INLINE_IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 
@@ -73,7 +75,21 @@ async function allowedUploadPath(filePath: string, root: string | undefined): Pr
   return canonicalFile;
 }
 
-export function registerFileTools(server: McpServer, deps: ToolDeps): void {
+async function saveOriginal(root: string, name: string | undefined, bytes: Uint8Array) {
+  const extension = extname(name ?? '');
+  const filename = /^[.][a-z0-9]{1,10}$/i.test(extension) ? `original${extension}` : 'original';
+  const directory = await mkdtemp(join(root, 'slack-'));
+  const path = join(directory, filename);
+  try {
+    await writeFile(path, bytes, { flag: 'wx', mode: 0o600 });
+    return path;
+  } catch (error) {
+    await rm(directory, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+
+export function registerFileTools(server: McpServer, deps: ToolDeps, downloadRoot?: string): void {
   registerTool(server, deps, {
     name: 'upload_file',
     title: 'Upload a file',
@@ -127,22 +143,32 @@ export function registerFileTools(server: McpServer, deps: ToolDeps): void {
     name: 'get_file',
     title: 'Fetch a file',
     description:
-      "Fetch a Slack file by ID (as listed in a message's `files`). Supported image types " +
-      '(png, jpeg, gif, webp) are downloaded and returned as viewable image content so the ' +
-      'model can see them; other types — and images above `max_bytes` — return metadata plus ' +
-      'an authenticated `download_url`. Requires the `files:read` scope.',
+      "Fetch a Slack file by ID (as listed in a message's `files`). Downloads supported images " +
+      'as viewable image content and other files as embedded text or binary resources. Files ' +
+      'above `max_bytes` return metadata only. With `save_to_disk`, writes the original bytes ' +
+      'to the configured local download directory and returns its path. Requires `files:read`.',
     inputSchema: {
       file_id: z.string().describe("File ID (e.g. F0123456789), from a message's `files` field."),
+      save_to_disk: z
+        .boolean()
+        .optional()
+        .describe('Save the original file locally instead of embedding it. Requires local setup.'),
       max_bytes: z
         .number()
         .int()
         .positive()
+        .max(MAX_DOWNLOAD_BYTES)
         .optional()
         .describe(
-          `Max bytes to inline as image data; larger files return metadata only. Default ${DEFAULT_MAX_BYTES}.`,
+          `Max bytes to download; larger files return metadata only. Default ${DEFAULT_MAX_BYTES}, maximum ${MAX_DOWNLOAD_BYTES}.`,
         ),
     },
     handler: async (args, ctx) => {
+      const localRoot = args.save_to_disk ? downloadRoot : undefined;
+      if (args.save_to_disk && localRoot === undefined) {
+        throw new Error('Local downloads require stdio and SLACK_MCP_DOWNLOAD_ROOT.');
+      }
+
       const info = await ctx.slack.call<FileInfoResult>('bot-preferred', (c) =>
         c.files.info({ file: args.file_id }),
       );
@@ -158,12 +184,8 @@ export function registerFileTools(server: McpServer, deps: ToolDeps): void {
 
       const metadata = (note: string): unknown => ({ file: shaped, download_url: url, note });
 
-      if (!INLINE_IMAGE_TYPES.has(mimetype) || url === undefined) {
-        return metadata(
-          url === undefined
-            ? 'No download URL available for this file.'
-            : 'Not an inline-viewable image; use download_url to fetch the bytes.',
-        );
+      if (url === undefined) {
+        return metadata('No download URL available for this file.');
       }
       if (file.size !== undefined && file.size > maxBytes) {
         return metadata(
@@ -171,18 +193,58 @@ export function registerFileTools(server: McpServer, deps: ToolDeps): void {
         );
       }
 
-      const { bytes } = await ctx.slack.fetchFileBytes('bot-preferred', url);
+      const source = URL.canParse(url) ? new URL(url) : undefined;
+      if (
+        file.is_external ||
+        source?.origin !== 'https://files.slack.com' ||
+        source.username ||
+        source.password
+      ) {
+        return metadata('File is not hosted on the Slack file server.');
+      }
+
+      const { bytes, contentType } = await ctx.slack.fetchFileBytes('bot-preferred', url, maxBytes);
       if (bytes.byteLength > maxBytes) {
         return metadata(
           `File size (${bytes.byteLength}B) exceeds max_bytes (${maxBytes}); metadata only.`,
         );
       }
 
+      if (localRoot !== undefined) {
+        if (file.size !== undefined && bytes.byteLength !== file.size) {
+          throw new Error('Download size does not match the Slack file size.');
+        }
+        if (contentType?.startsWith('text/html') && mimetype !== 'text/html') {
+          throw new Error('Slack returned an HTML page instead of the original file.');
+        }
+        return { file: shaped, path: await saveOriginal(localRoot, file.name, bytes) };
+      }
+
       const base64 = Buffer.from(bytes).toString('base64');
-      return rawToolResult([
-        { type: 'text', text: formatResponse({ file: shaped }, ctx.format) },
-        { type: 'image', data: base64, mimeType: mimetype },
-      ]);
+      const summary = { type: 'text' as const, text: formatResponse({ file: shaped }, ctx.format) };
+      if (!INLINE_IMAGE_TYPES.has(mimetype)) {
+        const resource = {
+          uri: `slack://files/${encodeURIComponent(file.id ?? args.file_id)}`,
+          mimeType: mimetype || 'application/octet-stream',
+        };
+        const isText =
+          mimetype.startsWith('text/') ||
+          mimetype === 'application/json' ||
+          mimetype === 'application/xml';
+        if (isText) {
+          try {
+            const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+            return rawToolResult([summary, { type: 'resource', resource: { ...resource, text } }]);
+          } catch {
+            // Preserve non-UTF-8 files byte-for-byte as a binary resource.
+          }
+        }
+        return rawToolResult([
+          summary,
+          { type: 'resource', resource: { ...resource, blob: base64 } },
+        ]);
+      }
+      return rawToolResult([summary, { type: 'image', data: base64, mimeType: mimetype }]);
     },
   });
 }

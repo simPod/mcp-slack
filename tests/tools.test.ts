@@ -105,8 +105,8 @@ function cannedFor(method: string, args: Record<string, unknown>): unknown {
         name: 'shot.png',
         mimetype: 'image/png',
         size: 3,
-        url_private: 'https://slack/files/shot.png',
-        url_private_download: 'https://slack/files/shot.png?dl=1',
+        url_private: 'https://files.slack.com/files/shot.png',
+        url_private_download: 'https://files.slack.com/files/shot.png?dl=1',
       },
     };
   }
