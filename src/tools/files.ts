@@ -1,14 +1,11 @@
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import type { FilesUploadV2Arguments } from '@slack/web-api';
+import type { FilesUploadV2Arguments, WebClient } from '@slack/web-api';
 import { registerTool, rawToolResult } from '@/tools/registry.ts';
 import type { ToolDeps } from '@/tools/registry.ts';
 import { formatResponse, shapeFile } from '@/format/index.ts';
 
-interface UploadResult {
-  files?: Record<string, unknown>[];
-  file?: Record<string, unknown>;
-}
+type UploadResult = Awaited<ReturnType<WebClient['filesUploadV2']>>;
 
 interface RawFileInfo {
   id?: string;
@@ -69,10 +66,13 @@ export function registerFileTools(server: McpServer, deps: ToolDeps): void {
         ...(args.initial_comment !== undefined ? { initial_comment: args.initial_comment } : {}),
         ...(args.thread_ts !== undefined ? { thread_ts: args.thread_ts } : {}),
       } as FilesUploadV2Arguments;
-      const res = await ctx.slack.call<UploadResult>('bot-preferred', (c) =>
-        c.filesUploadV2(uploadArgs),
+      const res = await ctx.slack.call<UploadResult>(
+        'bot-preferred',
+        (c) => c.filesUploadV2(uploadArgs),
+        // Slack may refuse the final step after the SDK has uploaded the bytes.
+        { allowIdentityFallback: false },
       );
-      const files = res.files ?? (res.file !== undefined ? [res.file] : []);
+      const files = res.files.flatMap((completion) => completion.files ?? []);
       return { ok: true, files: files.map(shapeFile) };
     },
   });
