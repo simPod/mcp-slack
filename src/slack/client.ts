@@ -236,10 +236,13 @@ export class SlackClient {
    * the other configured token. That makes a dual-token setup behave the way
    * operators expect: a bot without `channels:history` no longer fails a read
    * that the configured user token is perfectly able to perform.
+   * Set `allowIdentityFallback` to false for compound calls that may already
+   * have completed earlier steps when Slack returns a refusal.
    */
   async call<T = WebAPICallResult>(
     policy: TokenPolicy,
     fn: (client: WebClient) => Promise<WebAPICallResult>,
+    options: { readonly allowIdentityFallback?: boolean } = {},
   ): Promise<T> {
     const candidates = this.candidatesFor(policy);
     let firstFailure: { kind: TokenKind; error: SlackApiError } | undefined;
@@ -259,7 +262,7 @@ export class SlackClient {
             ? combine(firstFailure, candidate.kind, normalized)
             : normalized;
         }
-        if (isLast) {
+        if (isLast || options.allowIdentityFallback === false) {
           throw firstFailure !== undefined
             ? combine(firstFailure, candidate.kind, normalized)
             : normalized;
