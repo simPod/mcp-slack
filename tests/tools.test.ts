@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
+import { strict as assert } from 'node:assert';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { WebClient } from '@slack/web-api';
@@ -41,19 +42,26 @@ function cannedFor(method: string, args: Record<string, unknown>): unknown {
     }
     return { ok: true, channel: { id: args['channel'], name: 'general' } };
   }
-  // search.messages / scheduledMessages.list return items across two channels so
-  // allowlist filtering can be asserted.
-  if (method === 'search.messages') {
+  if (method === 'apiCall:assistant.search.context') {
+    if (args['query'] === 'temporarily unavailable') {
+      return { ok: true, warning: 'content_type_search_failed', results: {} };
+    }
     return {
       ok: true,
-      messages: {
-        total: 2,
-        pagination: { page: 1, page_count: 1 },
-        matches: [
-          { ts: '1', text: 'a', channel: { id: 'C1', name: 'general' } },
-          { ts: '2', text: 'b', channel: { id: 'C2', name: 'secret' } },
+      results: {
+        messages: [
+          {
+            message_ts: '1.000001',
+            author_user_id: 'U1',
+            content: 'Keep this match',
+            channel_id: 'C1',
+            channel_name: 'general',
+            permalink: 'https://example.slack.com/archives/C1/p1000001',
+          },
+          { message_ts: '2.000002', content: 'Outside the allowlist', channel_id: 'C2' },
         ],
       },
+      response_metadata: { next_cursor: 'NEXT_SEARCH_CURSOR' },
     };
   }
   // conversations.list / users.list back the directory-search tools. Single
@@ -127,8 +135,9 @@ function makeRecorder(record: (method: string, args: Record<string, unknown>) =>
     new Proxy(function noop(): void {}, {
       get: (_t, prop) => build([...path, String(prop)]),
       apply: (_t, _this, argsList: unknown[]) => {
-        const method = path.join('.');
-        const args = (argsList[0] ?? {}) as Record<string, unknown>;
+        const apiCall = path.length === 1 && path[0] === 'apiCall';
+        const method = apiCall ? `apiCall:${String(argsList[0])}` : path.join('.');
+        const args = (argsList[apiCall ? 1 : 0] ?? {}) as Record<string, unknown>;
         record(method, args);
         return Promise.resolve(cannedFor(method, args));
       },
@@ -247,17 +256,46 @@ describe('tool behavior', () => {
     await scoped.client.close();
   });
 
-  test('search_messages filters matches to the allowlist', async () => {
+  test('search_messages maps Slack matches, filters the allowlist, and returns a cursor', async () => {
     const scoped = await connect(
-      loadConfig({ SLACK_BOT_TOKEN: 'xoxb-1', SLACK_TEAM_ID: 'T1', SLACK_CHANNEL_IDS: 'C1' }),
+      loadConfig({ SLACK_USER_TOKEN: 'xoxp-1', SLACK_CHANNEL_IDS: 'C1' }),
     );
     const result = await scoped.client.callTool({
       name: 'search_messages',
-      arguments: { query: 'x', format: 'json' },
+      arguments: { query: 'x', cursor: 'PREVIOUS_CURSOR', limit: 50, format: 'json' },
     });
-    const parsed = JSON.parse(textOf(result)) as { matches: { channel_id: string }[] };
-    expect(parsed.matches.map((m) => m.channel_id)).toEqual(['C1']);
+    assert(!result.isError);
+    assert.deepEqual(JSON.parse(textOf(result)), {
+      matches: [
+        {
+          ts: '1.000001',
+          user: 'U1',
+          text: 'Keep this match',
+          channel_id: 'C1',
+          channel_name: 'general',
+          permalink: 'https://example.slack.com/archives/C1/p1000001',
+        },
+      ],
+      nextCursor: 'NEXT_SEARCH_CURSOR',
+    });
+    const call = scoped.calls.at(-1);
+    assert(call);
+    assert.equal(call.method, 'apiCall:assistant.search.context');
+    assert.equal(call.policy, 'user-required');
+    assert.equal(call.args['limit'], 20);
+    assert.equal(call.args['cursor'], 'PREVIOUS_CURSOR');
+    assert.equal(call.args['content_types'], 'messages');
+    assert.equal(call.args['channel_types'], 'public_channel,private_channel,im,mpim');
     await scoped.client.close();
+  });
+
+  test('search_messages reports an incomplete search as an error', async () => {
+    const result = await ctx.client.callTool({
+      name: 'search_messages',
+      arguments: { query: 'temporarily unavailable', format: 'json' },
+    });
+    assert(result.isError);
+    assert.match(textOf(result), /Slack could not search messages/);
   });
 
   test('list_scheduled_messages filters to the allowlist', async () => {
@@ -376,11 +414,18 @@ describe('tool behavior', () => {
   test('search_messages folds channel and user into in:/from: operators', async () => {
     await ctx.client.callTool({
       name: 'search_messages',
-      arguments: { query: 'checkout', channel: 'C0123456789', user: 'U04KPEGV0RW', format: 'json' },
+      arguments: {
+        query: 'checkout',
+        channel: 'C0123456789',
+        user: 'U04KPEGV0RW',
+        channel_types: ['private_channel'],
+        format: 'json',
+      },
     });
     const call = ctx.calls.at(-1);
-    expect(call?.method).toBe('search.messages');
-    const query = String(call?.args['query']);
+    assert(call);
+    assert.equal(call.args['channel_types'], 'private_channel');
+    const query = String(call.args['query']);
     expect(query).toContain('checkout');
     expect(query).toContain('in:<#C0123456789>');
     expect(query).toContain('from:<@U04KPEGV0RW>');
@@ -404,7 +449,7 @@ describe('tool behavior', () => {
     expect(result.isError).toBe(true);
     expect(textOf(result)).toMatch(/space/i);
     // Rejected at validation; the call never reached Slack.
-    expect(ctx.calls.some((c) => c.method === 'search.messages')).toBe(false);
+    expect(ctx.calls).toHaveLength(0);
   });
 
   test('search_channels rejects a one-character query', async () => {

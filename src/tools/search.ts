@@ -1,25 +1,18 @@
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { registerTool, limitOption } from '@/tools/registry.ts';
+import { cursorOption, limitOption, registerTool } from '@/tools/registry.ts';
 import type { ToolDeps } from '@/tools/registry.ts';
 import { resolveLimit } from '@/format/index.ts';
 
-const SEARCH_MAX = 100;
+const SEARCH_MAX = 20;
+const CHANNEL_TYPES = ['public_channel', 'private_channel', 'im', 'mpim'] as const;
 
 const CHANNEL_ID = /^[CGD][A-Z0-9]{6,}$/;
 const USER_ID = /^[UW][A-Z0-9]{6,}$/;
 
 /**
- * Fold optional `channel` / `user` scoping into a Slack search query as `in:` /
- * `from:` operators, so callers need not know the operator syntax. IDs are
- * encoded as `<#C…>` / `<@U…>` mentions (the form Slack search resolves
- * reliably); anything else is treated as a name/handle.
- */
-/**
  * A `channel` / `user` scoping value. Slack's `in:` / `from:` operators take a
- * single token with no quoting for spaces (confirmed against the search.messages
- * docs), so a multi-word display name cannot be expressed. Reject internal
- * whitespace and steer the caller to an ID or single-word handle.
+ * single token. Resolve multi-word names to IDs before adding a filter.
  */
 const scopeToken = (field: string) =>
   z
@@ -45,18 +38,19 @@ function buildQuery(query: string, channel: string | undefined, user: string | u
 }
 
 interface SearchResult {
-  messages?: {
-    total?: number;
-    pagination?: { page?: number; page_count?: number; total_count?: number };
-    matches?: {
-      ts?: string;
-      user?: string;
-      username?: string;
-      text?: string;
+  results?: {
+    messages?: {
+      message_ts?: string;
+      author_user_id?: string;
+      content?: string;
       permalink?: string;
-      channel?: { id?: string; name?: string };
+      channel_id?: string;
+      channel_name?: string;
     }[];
   };
+  response_metadata?: { next_cursor?: string; warnings?: string[] };
+  warning?: string;
+  page_limit_reached?: boolean;
 }
 
 export function registerSearchTools(server: McpServer, deps: ToolDeps): void {
@@ -64,8 +58,8 @@ export function registerSearchTools(server: McpServer, deps: ToolDeps): void {
     name: 'search_messages',
     title: 'Search messages',
     description:
-      'Search messages across the workspace. Requires a user token (SLACK_USER_TOKEN); ' +
-      'bots cannot call search.',
+      'Search Slack messages with the configured user token. Each requested channel type ' +
+      'requires its matching search:read scope.',
     inputSchema: {
       query: z
         .string()
@@ -80,40 +74,57 @@ export function registerSearchTools(server: McpServer, deps: ToolDeps): void {
         ),
       sort: z.enum(['score', 'timestamp']).optional().describe('Sort by relevance or time.'),
       sort_dir: z.enum(['asc', 'desc']).optional().describe('Sort direction.'),
+      channel_types: z
+        .array(z.enum(CHANNEL_TYPES))
+        .nonempty()
+        .optional()
+        .describe(
+          'Channel types to search. Defaults to public, private, direct, and group direct messages.',
+        ),
       limit: limitOption,
-      page: z.number().int().positive().optional().describe('1-based result page.'),
+      cursor: cursorOption,
     },
     handler: async (args, ctx) => {
       const query = buildQuery(args.query, args.channel, args.user);
       const res = await ctx.slack.call<SearchResult>('user-required', (c) =>
-        c.search.messages({
+        c.apiCall('assistant.search.context', {
           query,
-          count: resolveLimit(args.limit, ctx.format, SEARCH_MAX),
+          channel_types: (args.channel_types ?? CHANNEL_TYPES).join(','),
+          content_types: 'messages',
+          include_bots: true,
+          disable_semantic_search: true,
+          limit: resolveLimit(args.limit, ctx.format, SEARCH_MAX),
           ...(args.sort !== undefined ? { sort: args.sort } : {}),
           ...(args.sort_dir !== undefined ? { sort_dir: args.sort_dir } : {}),
-          ...(args.page !== undefined ? { page: args.page } : {}),
+          ...(args.cursor !== undefined ? { cursor: args.cursor } : {}),
         }),
       );
+      if (
+        res.warning === 'content_type_search_failed' ||
+        res.response_metadata?.warnings?.includes('content_type_search_failed')
+      ) {
+        throw new Error('Slack could not search messages. No complete results were returned.');
+      }
       // Search is workspace-wide, so honor the channel allowlist as a boundary
       // by dropping matches from channels outside it.
       const allow = ctx.slack.channelIds;
-      let matches = res.messages?.matches ?? [];
+      let matches = res.results?.messages ?? [];
       if (allow.length > 0) {
         const allowSet = new Set(allow);
-        matches = matches.filter((m) => m.channel?.id !== undefined && allowSet.has(m.channel.id));
+        matches = matches.filter((m) => m.channel_id !== undefined && allowSet.has(m.channel_id));
       }
+      const nextCursor = res.response_metadata?.next_cursor;
       return {
-        total: res.messages?.total,
-        page: res.messages?.pagination?.page,
-        page_count: res.messages?.pagination?.page_count,
         matches: matches.map((m) => ({
-          ts: m.ts,
-          user: m.user ?? m.username,
-          channel_id: m.channel?.id,
-          channel_name: m.channel?.name,
-          text: m.text,
+          ts: m.message_ts,
+          user: m.author_user_id,
+          channel_id: m.channel_id,
+          channel_name: m.channel_name,
+          text: m.content,
           permalink: m.permalink,
         })),
+        nextCursor: nextCursor === '' ? undefined : nextCursor,
+        ...(res.page_limit_reached ? { pageLimitReached: true } : {}),
       };
     },
   });

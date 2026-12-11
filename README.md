@@ -25,7 +25,7 @@ prefers JSON.
 
 - **Dual-token auth** — bot token (`xoxb-`) and/or user token (`xoxp-`), routed per tool.
 - **Edit & delete your own messages** — `chat.update` / `chat.delete` via user token.
-- **Message search** — `search.messages` (user token).
+- **Message search** — Slack Real-time Search API (user token).
 - **Channel & user search** — fuzzy `search_channels` / `search_users` that
   paginate server-side, so the agent finds a match in one call instead of walking every page.
 - **TOON-first output** with per-call `format: "toon" | "json"`.
@@ -79,7 +79,8 @@ bookmarks:read  bookmarks:write  files:read  files:write
 and search
 
 ```
-chat:write  search:read
+chat:write
+search:read.public  search:read.private  search:read.im  search:read.mpim
 ```
 
 You need **at least one** of the two tokens. The user token unlocks the user-scoped tools.
@@ -97,7 +98,7 @@ twice.
 
 Rate limits, bad arguments, and every other error are returned as-is, never retried against
 the other token.
-Only `search_messages` is user-only (Slack has no bot equivalent), so it never falls back.
+`search_messages` requires a user token and never falls back to a bot token.
 When both identities fail, the error names both and reports the scopes Slack asked for:
 
 ```
@@ -214,9 +215,12 @@ optional `limit` (agent-controlled; clamped only to Slack's per-method maximum).
 - `search_messages` accepts optional `channel` and `user`, folded into `in:` / `from:`
   search operators for you. Pass an ID (`C…` / `U…`) or a single-word name/handle — Slack's
   operators have no syntax for multi-word values, so values with spaces are rejected; resolve a
-  display name to an ID with `search_users` first. **Requires the user token's
-  `search:read` scope** — a `missing_scope` error means you need to add it in the Slack app
-  config and reinstall.
+  display name to an ID with `search_users` first. The tool searches public and private
+  channels, direct messages, and group direct messages by default. Each type requires its
+  matching `search:read.*` user scope; use `channel_types` to request only types the token
+  can search. Slack returns at most 20 results per request. Pass `nextCursor` back as
+  `cursor` with the same search settings to get the next page, even if an allowlist removed
+  all matches from the current page. If `pageLimitReached` is true, narrow the query.
 - Fuzzy `query` values (`search_channels` / `search_users`) must be at least 2
   characters.
 
@@ -271,14 +275,14 @@ attachment); pass an id to `get_file` to fetch the bytes.
 
 **Users / Search / Files**
 
-| Tool               | Slack method                                   | Token    |
-| ------------------ | ---------------------------------------------- | -------- |
-| `get_users`        | `users.list`                                   | bot      |
-| `search_users`     | `users.list` (server-side paged + fuzzy)       | bot      |
-| `get_user_profile` | `users.info` / `users.profile.get`             | bot      |
-| `search_messages`  | `search.messages` (`channel` / `user` scoping) | **user** |
-| `upload_file`      | `filesUploadV2`                                | bot      |
-| `get_file`         | `files.info` + authenticated download          | bot      |
+| Tool               | Slack method                             | Token    |
+| ------------------ | ---------------------------------------- | -------- |
+| `get_users`        | `users.list`                             | bot      |
+| `search_users`     | `users.list` (server-side paged + fuzzy) | bot      |
+| `get_user_profile` | `users.info` / `users.profile.get`       | bot      |
+| `search_messages`  | `assistant.search.context`               | **user** |
+| `upload_file`      | `filesUploadV2`                          | bot      |
+| `get_file`         | `files.info` + authenticated download    | bot      |
 
 ## Development
 
