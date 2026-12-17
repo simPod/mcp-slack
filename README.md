@@ -76,10 +76,11 @@ bookmarks:read  bookmarks:write  files:read  files:write
 ```
 
 **User token scopes** (`SLACK_USER_TOKEN`) — required for editing/deleting your own messages
-and search
+and for message search and personal Slack to-dos.
 
 ```
 chat:write  search:read
+todos:read  todos:write
 ```
 
 You need **at least one** of the two tokens. The user token unlocks the user-scoped tools.
@@ -97,7 +98,7 @@ twice.
 
 Rate limits, bad arguments, and every other error are returned as-is, never retried against
 the other token.
-Only `search_messages` is user-only (Slack has no bot equivalent), so it never falls back.
+`search_messages` and the personal to-do tools require a user token and never fall back.
 When both identities fail, the error names both and reports the scopes Slack asked for:
 
 ```
@@ -126,6 +127,8 @@ every channel-scoped tool call must target a channel ID in the list, or it is re
 before reaching Slack. `list_channels`, `search_channels`, `search_messages`,
 and `list_scheduled_messages` return only allowlisted channels. The allowlist matches on
 channel **IDs**, so pass IDs (not names) to channel-scoped tools when it is set.
+The personal to-do tools are unavailable with an allowlist because Slack's to-do API
+has no channel filter and updates accept opaque to-do IDs.
 
 `SLACK_TEAM_ID` is optional and only relevant for org-level (Enterprise Grid) tokens, where
 it scopes workspace-wide listings (`list_channels`, `get_users`) to one team.
@@ -279,6 +282,18 @@ attachment); pass an id to `get_file` to fetch the bytes.
 | `search_messages`  | `search.messages` (`channel` / `user` scoping) | **user** |
 | `upload_file`      | `filesUploadV2`                                | bot      |
 | `get_file`         | `files.info` + authenticated download          | bot      |
+
+**Personal Slack to-dos**
+
+| Tool          | Slack method   | User token scope |
+| ------------- | -------------- | ---------------- |
+| `list_todos`  | `todos.list`   | `todos:read`     |
+| `create_todo` | `todos.create` | `todos:write`    |
+| `update_todo` | `todos.update` | `todos:write`    |
+
+`list_todos` starts with pending items. Pass `status: "all"` to include completed and
+snoozed items, and use `nextCursor` for the next page. Use Unix timestamps in seconds
+for due dates and snooze times. Use `date_due: 0` to clear a due date.
 
 ## Development
 

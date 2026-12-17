@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test';
+import assert from 'node:assert/strict';
 import { ErrorCode } from '@slack/web-api';
 import { loadConfig } from '@/config.ts';
 import { SlackApiError, SlackAuthError, SlackClient } from '@/slack/client.ts';
@@ -135,6 +136,28 @@ describe('identity fallback', () => {
     });
     await expect(promise).rejects.toThrow(/missing_scope/);
     expect(calls).toBe(1);
+  });
+
+  test('sends a personal write once as the user when the response is ambiguous', async () => {
+    const authorizations: (string | null)[] = [];
+    const endpoint = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(request) {
+        authorizations.push(request.headers.get('authorization'));
+        return new Response('upstream failed after processing the request', { status: 500 });
+      },
+    });
+
+    try {
+      await assert.rejects(
+        withUser().call('user-required-no-retry', (client) => client.apiCall(endpoint.url.href)),
+        /500/,
+      );
+      assert.deepEqual(authorizations, ['Bearer xoxp-1']);
+    } finally {
+      await endpoint.stop(true);
+    }
   });
 
   test('surfaces the needed and provided scopes with a fix hint', async () => {

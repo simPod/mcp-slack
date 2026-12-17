@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test } from 'bun:test';
+import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { WebClient } from '@slack/web-api';
@@ -119,6 +120,16 @@ function cannedFor(method: string, args: Record<string, unknown>): unknown {
       ],
     };
   }
+  if (method === 'todos.list') {
+    return {
+      ok: true,
+      todos: [{ id: 'opaque:todo', status: 'snoozed', date_snoozed_until: 1_800_000_000 }],
+      response_metadata: { next_cursor: 'MORE' },
+    };
+  }
+  if (method === 'todos.update') {
+    return { ok: true, todo: { id: args['todo_id'], status: 'pending' } };
+  }
   return CANNED;
 }
 
@@ -127,8 +138,9 @@ function makeRecorder(record: (method: string, args: Record<string, unknown>) =>
     new Proxy(function noop(): void {}, {
       get: (_t, prop) => build([...path, String(prop)]),
       apply: (_t, _this, argsList: unknown[]) => {
-        const method = path.join('.');
-        const args = (argsList[0] ?? {}) as Record<string, unknown>;
+        const apiCall = path.length === 1 && path[0] === 'apiCall';
+        const method = apiCall ? String(argsList[0]) : path.join('.');
+        const args = (argsList[apiCall ? 1 : 0] ?? {}) as Record<string, unknown>;
         record(method, args);
         return Promise.resolve(cannedFor(method, args));
       },
@@ -195,6 +207,63 @@ describe('tool behavior', () => {
     const call = ctx.calls.at(-1);
     expect(call?.method).toBe('chat.update');
     expect(call?.policy).toBe('user-preferred');
+  });
+
+  test('continues a to-do listing with the same filters and returns Slack’s next cursor', async () => {
+    const args = {
+      status: 'all',
+      sort_by: 'date_created',
+      sort_direction: 'desc',
+      limit: 50,
+      cursor: 'PREVIOUS',
+    };
+    const result = await ctx.client.callTool({
+      name: 'list_todos',
+      arguments: { ...args, format: 'json' },
+    });
+
+    assert(!result.isError);
+    assert.deepEqual(ctx.calls, [{ policy: 'user-required', method: 'todos.list', args }]);
+    assert.deepEqual(JSON.parse(textOf(result)), {
+      todos: [{ id: 'opaque:todo', status: 'snoozed', date_snoozed_until: 1_800_000_000 }],
+      nextCursor: 'MORE',
+    });
+  });
+
+  test('clears a to-do due date without changing its status', async () => {
+    const result = await ctx.client.callTool({
+      name: 'update_todo',
+      arguments: { todo_id: 'opaque:todo', date_due: 0 },
+    });
+
+    assert(!result.isError);
+    assert.deepEqual(ctx.calls, [
+      {
+        policy: 'user-required-no-retry',
+        method: 'todos.update',
+        args: {
+          todo_id: 'opaque:todo',
+          date_due: 0,
+          title: undefined,
+          status: undefined,
+          date_snoozed_until: undefined,
+        },
+      },
+    ]);
+  });
+
+  test('omits personal to-do tools when the connector restricts access to specific channels', async () => {
+    const scoped = await connect(
+      loadConfig({ SLACK_USER_TOKEN: 'xoxp-1', SLACK_CHANNEL_IDS: 'C1' }),
+    );
+    try {
+      const { tools } = await scoped.client.listTools();
+      assert(
+        !tools.some(({ name }) => ['list_todos', 'create_todo', 'update_todo'].includes(name)),
+      );
+    } finally {
+      await scoped.client.close();
+    }
   });
 
   test('list_channels resolves exactly the allowlisted channels', async () => {

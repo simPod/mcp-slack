@@ -10,6 +10,7 @@ import { registerBookmarkTools } from '@/tools/bookmarks.ts';
 import { registerUserTools } from '@/tools/users.ts';
 import { registerSearchTools } from '@/tools/search.ts';
 import { registerFileTools } from '@/tools/files.ts';
+import { registerTodoTools } from '@/tools/todos.ts';
 import packageJson from '../package.json' with { type: 'json' };
 
 const SERVER_NAME: string = packageJson.name;
@@ -18,8 +19,7 @@ const SERVER_VERSION: string = packageJson.version;
 /**
  * Build a fully configured MCP server with every Slack tool registered.
  *
- * All tools are always registered so the tool list is stable and discoverable;
- * `user-required` tools error clearly at call time when no user token is set.
+ * User-only tools error clearly at call time when no user token is set.
  */
 export function createServer(
   config: Config,
@@ -36,6 +36,10 @@ export function createServer(
   registerUserTools(server, deps);
   registerSearchTools(server, deps);
   registerFileTools(server, deps);
+  // Slack to-dos can reference any channel, and an update takes an opaque ID.
+  if (config.channelIds.length === 0) {
+    registerTodoTools(server, deps);
+  }
 
   return server;
 }
