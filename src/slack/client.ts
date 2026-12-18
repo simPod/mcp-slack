@@ -19,12 +19,14 @@ const {
  * - `bot-preferred`  → bot client, falling back to the user client.
  * - `user-preferred` → user client, falling back to the bot client.
  * - `user-required`  → user client only; errors if no user token is configured.
+ * - `user-required-no-retry` → user client only, with SDK retries disabled for writes.
  *
  * The fallback is not only for a missing token: a configured token that exists
  * but cannot perform the call (missing scope, not in the channel, revoked) also
  * falls through to the other identity. See `isIdentityError`.
  */
-export type TokenPolicy = 'bot-preferred' | 'user-preferred' | 'user-required';
+export type TokenPolicy =
+  'bot-preferred' | 'user-preferred' | 'user-required' | 'user-required-no-retry';
 
 /** Which configured token a client was built from. */
 export type TokenKind = 'bot' | 'user';
@@ -106,6 +108,7 @@ type NonEmpty<T> = readonly [T, ...T[]];
 export class SlackClient {
   private readonly bot: WebClient | undefined;
   private readonly user: WebClient | undefined;
+  private readonly userWithoutRetries: WebClient | undefined;
 
   readonly teamId: string | undefined;
   readonly channelIds: readonly string[];
@@ -118,6 +121,14 @@ export class SlackClient {
       config.botToken !== undefined ? new SlackWebClient(config.botToken, options) : undefined;
     this.user =
       config.userToken !== undefined ? new SlackWebClient(config.userToken, options) : undefined;
+    // A write can succeed before a network error reaches the caller.
+    this.userWithoutRetries =
+      config.userToken !== undefined
+        ? new SlackWebClient(config.userToken, {
+            retryConfig: { retries: 0 },
+            rejectRateLimitedCalls: true,
+          })
+        : undefined;
     this.teamId = config.teamId;
     this.channelIds = config.channelIds;
   }
@@ -151,14 +162,14 @@ export class SlackClient {
     const user: TokenClient[] =
       this.user !== undefined ? [{ kind: 'user', client: this.user }] : [];
 
-    if (policy === 'user-required') {
-      const [only] = user;
-      if (only === undefined) {
+    if (policy === 'user-required' || policy === 'user-required-no-retry') {
+      const client = policy === 'user-required' ? this.user : this.userWithoutRetries;
+      if (client === undefined) {
         throw new SlackAuthError(
           'This tool requires a user token. Set SLACK_USER_TOKEN (xoxp-...) to use it.',
         );
       }
-      return [only];
+      return [{ kind: 'user', client }];
     }
 
     const [preferred, ...rest] = policy === 'bot-preferred' ? [...bot, ...user] : [...user, ...bot];
