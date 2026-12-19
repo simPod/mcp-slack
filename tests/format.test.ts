@@ -7,7 +7,6 @@ import {
   resolveLimit,
   shapeChannel,
   shapeMessage,
-  shapeUser,
 } from '@/format/index.ts';
 
 describe('resolveFormat', () => {
@@ -69,12 +68,6 @@ describe('shapers', () => {
     });
     expect(shaped.reactions).toBe('wave:2');
     expect(shaped.edited).toBe(true);
-  });
-
-  test('shapeUser prefers profile fields', () => {
-    const shaped = shapeUser({ id: 'U1', profile: { display_name: 'ace', email: 'a@b.c' } });
-    expect(shaped.display_name).toBe('ace');
-    expect(shaped.email).toBe('a@b.c');
   });
 
   test('a uniform shaped array round-trips through TOON as a table', () => {

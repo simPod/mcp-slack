@@ -107,54 +107,6 @@ export function shapeMessage(message: RawMessage): ShapedMessage {
   };
 }
 
-interface RawUserProfile {
-  real_name?: string;
-  display_name?: string;
-  title?: string;
-  email?: string;
-  phone?: string;
-  status_text?: string;
-}
-
-interface RawUser {
-  id?: string;
-  name?: string;
-  real_name?: string;
-  deleted?: boolean;
-  is_bot?: boolean;
-  is_admin?: boolean;
-  tz?: string;
-  profile?: RawUserProfile;
-}
-
-export interface ShapedUser {
-  id: string | undefined;
-  name: string | undefined;
-  real_name: string | undefined;
-  display_name: string | undefined;
-  title: string | undefined;
-  email: string | undefined;
-  is_bot: boolean | undefined;
-  is_admin: boolean | undefined;
-  deleted: boolean | undefined;
-  tz: string | undefined;
-}
-
-export function shapeUser(user: RawUser): ShapedUser {
-  return {
-    id: user.id,
-    name: user.name,
-    real_name: user.real_name ?? user.profile?.real_name,
-    display_name: user.profile?.display_name,
-    title: user.profile?.title,
-    email: user.profile?.email,
-    is_bot: user.is_bot,
-    is_admin: user.is_admin,
-    deleted: user.deleted,
-    tz: user.tz,
-  };
-}
-
 interface RawFile {
   id?: string;
   name?: string;
