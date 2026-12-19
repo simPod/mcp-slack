@@ -230,6 +230,9 @@ Sensible defaults keep results focused:
   `SLACK_CHANNEL_IDS` allowlist is returned as-is — it is already an explicit set.)
 - `get_users` / `search_users` exclude deactivated (deleted) users. Pass
   `include_deleted: true` to include them.
+- `get_users`, `search_users`, and `get_user_profile` return full Slack user objects.
+  Avatar URLs are under `profile.image_*` (for example, `profile.image_192`).
+  Other profile fields, such as `profile.email`, are included when Slack returns them.
 
 **Messaging (`chat.*`)**
 
@@ -278,7 +281,7 @@ attachment); pass an id to `get_file` to fetch the bytes.
 | ------------------ | ---------------------------------------------- | -------- |
 | `get_users`        | `users.list`                                   | bot      |
 | `search_users`     | `users.list` (server-side paged + fuzzy)       | bot      |
-| `get_user_profile` | `users.info` / `users.profile.get`             | bot      |
+| `get_user_profile` | `users.info`                                   | bot      |
 | `search_messages`  | `search.messages` (`channel` / `user` scoping) | **user** |
 | `upload_file`      | `filesUploadV2`                                | bot      |
 | `get_file`         | `files.info` + authenticated download          | bot      |

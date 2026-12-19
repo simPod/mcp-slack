@@ -1,29 +1,21 @@
 import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { UsersInfoResponse, UsersListResponse } from '@slack/web-api';
 import { registerTool, cursorOption, limitOption } from '@/tools/registry.ts';
 import type { ToolDeps } from '@/tools/registry.ts';
-import { resolveLimit, shapeUser } from '@/format/index.ts';
+import { resolveLimit } from '@/format/index.ts';
 import { collectPages } from '@/tools/paginate.ts';
 import { fuzzyRank } from '@/tools/fuzzy.ts';
 
 const USERS_MAX = 1000;
 const SEARCH_RESULT_MAX = 100;
 
-interface UsersListResult {
-  members?: Record<string, unknown>[];
-  response_metadata?: { next_cursor?: string };
-}
-
-interface UserInfoResult {
-  user?: Record<string, unknown>;
-}
-
 export function registerUserTools(server: McpServer, deps: ToolDeps): void {
   registerTool(server, deps, {
     name: 'get_users',
     title: 'List users',
     description:
-      'List workspace users with basic profile information. Deactivated (deleted) users are ' +
+      'List workspace users with all fields Slack returns, including profile avatar URLs. Deactivated users are ' +
       'excluded unless `include_deleted` is set.',
     inputSchema: {
       include_deleted: z
@@ -34,14 +26,14 @@ export function registerUserTools(server: McpServer, deps: ToolDeps): void {
       cursor: cursorOption,
     },
     handler: async (args, ctx) => {
-      const res = await ctx.slack.call<UsersListResult>('bot-preferred', (c) =>
+      const res = await ctx.slack.call<UsersListResponse>('bot-preferred', (c) =>
         c.users.list({
           limit: resolveLimit(args.limit, ctx.format, USERS_MAX),
           ...(args.cursor !== undefined ? { cursor: args.cursor } : {}),
           ...(ctx.slack.teamId !== undefined ? { team_id: ctx.slack.teamId } : {}),
         }),
       );
-      let users = (res.members ?? []).map(shapeUser);
+      let users = res.members ?? [];
       if (!(args.include_deleted ?? false)) {
         users = users.filter((u) => u.deleted !== true);
       }
@@ -58,7 +50,7 @@ export function registerUserTools(server: McpServer, deps: ToolDeps): void {
     description:
       'Find users by fuzzy-matching a query against username, real name, display name, and ' +
       'email. The server paginates users.list internally, so a single call replaces walking ' +
-      'every page of get_users. Results are ranked best-match first; `truncated` is true ' +
+      'every page of get_users. Full Slack user objects are ranked best-match first; `truncated` is true ' +
       'if the scan cap was hit before the directory was exhausted.',
     inputSchema: {
       query: z
@@ -74,8 +66,8 @@ export function registerUserTools(server: McpServer, deps: ToolDeps): void {
       limit: limitOption,
     },
     handler: async (args, ctx) => {
-      const collected = await collectPages<Record<string, unknown>>(async (cursor) => {
-        const res = await ctx.slack.call<UsersListResult>('bot-preferred', (c) =>
+      const collected = await collectPages(async (cursor) => {
+        const res = await ctx.slack.call<UsersListResponse>('bot-preferred', (c) =>
           c.users.list({
             limit: USERS_MAX,
             ...(cursor !== undefined ? { cursor } : {}),
@@ -85,21 +77,25 @@ export function registerUserTools(server: McpServer, deps: ToolDeps): void {
         return { items: res.members ?? [], nextCursor: res.response_metadata?.next_cursor };
       });
 
-      let shaped = collected.items.map(shapeUser);
+      let users = collected.items;
       if (!(args.include_deleted ?? false)) {
-        shaped = shaped.filter((u) => u.deleted !== true);
+        users = users.filter((u) => u.deleted !== true);
       }
-      const ranked = fuzzyRank(args.query, shaped, [
+      const ranked = fuzzyRank(args.query, users, [
         { name: 'name', weight: 2 },
-        { name: 'real_name', weight: 2 },
-        { name: 'display_name', weight: 1 },
-        { name: 'email', weight: 1 },
+        {
+          name: 'real_name',
+          weight: 2,
+          getFn: (user) => user.real_name ?? user.profile?.real_name,
+        },
+        { name: 'profile.display_name', weight: 1 },
+        { name: 'profile.email', weight: 1 },
       ]);
       const limit = resolveLimit(args.limit, ctx.format, SEARCH_RESULT_MAX);
       return {
         users: ranked.slice(0, limit),
         truncated: collected.truncated,
-        scanned: shaped.length,
+        scanned: users.length,
       };
     },
   });
@@ -107,15 +103,18 @@ export function registerUserTools(server: McpServer, deps: ToolDeps): void {
   registerTool(server, deps, {
     name: 'get_user_profile',
     title: 'Get user profile',
-    description: 'Get detailed profile information for a single user.',
+    description: 'Get the full Slack user object for a single user, including profile avatar URLs.',
     inputSchema: {
       user: z.string().describe('User ID (e.g. U0123456789).'),
     },
     handler: async (args, ctx) => {
-      const res = await ctx.slack.call<UserInfoResult>('bot-preferred', (c) =>
+      const res = await ctx.slack.call<UsersInfoResponse>('bot-preferred', (c) =>
         c.users.info({ user: args.user }),
       );
-      return res.user !== undefined ? shapeUser(res.user) : { id: args.user };
+      if (res.user === undefined) {
+        throw new Error('Slack users.info did not return a user object.');
+      }
+      return res.user;
     },
   });
 }

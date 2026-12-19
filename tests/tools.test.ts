@@ -3,10 +3,24 @@ import assert from 'node:assert/strict';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { WebClient } from '@slack/web-api';
+import { decode } from '@toon-format/toon';
 import { loadConfig } from '@/config.ts';
 import { SlackClient } from '@/slack/client.ts';
 import { createServer } from '@/server.ts';
 import type { TokenPolicy } from '@/slack/client.ts';
+
+const ADA = {
+  id: 'U1',
+  name: 'ace',
+  team_id: 'T1',
+  profile: {
+    real_name: 'Ada Lovelace',
+    display_name: 'ada',
+    email: 'ada@x.io',
+    image_192: 'https://avatars.slack-edge.com/ada-192.png',
+    fields: { X1: { value: 'Engineering', alt: '' } },
+  },
+};
 
 const CANNED = {
   ok: true,
@@ -19,7 +33,7 @@ const CANNED = {
     { id: 'C9', name: 'secret' },
   ],
   members: ['U1', 'U2'],
-  user: { id: 'U1', name: 'ace' },
+  user: ADA,
   permalink: 'https://slack/x',
   scheduled_message_id: 'Q1',
   files: [{ id: 'F1', name: 'f.txt' }],
@@ -84,11 +98,7 @@ function cannedFor(method: string, args: Record<string, unknown>): unknown {
     return {
       ok: true,
       members: [
-        {
-          id: 'U1',
-          name: 'ace',
-          profile: { real_name: 'Ada Lovelace', display_name: 'ada', email: 'ada@x.io' },
-        },
+        ADA,
         {
           id: 'U2',
           name: 'bob',
@@ -399,13 +409,13 @@ describe('tool behavior', () => {
     expect(parsed.channels.map((c) => c.id)).toEqual(['C1', 'C2']);
   });
 
-  test('get_users hides deactivated users by default', async () => {
+  test('get_users preserves Slack user fields and excludes deactivated users by default', async () => {
     const result = await ctx.client.callTool({
       name: 'get_users',
       arguments: { format: 'json' },
     });
-    const parsed = JSON.parse(textOf(result)) as { users: { id: string }[] };
-    expect(parsed.users.map((u) => u.id)).toEqual(['U1']);
+    const parsed = JSON.parse(textOf(result)) as { users: unknown[] };
+    assert.deepEqual(parsed.users, [ADA]);
   });
 
   test('get_users includes deactivated users when asked', async () => {
@@ -484,13 +494,13 @@ describe('tool behavior', () => {
     expect(result.isError).toBe(true);
   });
 
-  test('search_users fuzzy-matches and hides deactivated users by default', async () => {
+  test('search_users matches nested Slack profile fields and returns the full user', async () => {
     const result = await ctx.client.callTool({
       name: 'search_users',
       arguments: { query: 'lovelace', format: 'json' },
     });
-    const parsed = JSON.parse(textOf(result)) as { users: { id: string }[]; scanned: number };
-    expect(parsed.users.map((u) => u.id)).toEqual(['U1']);
+    const parsed = JSON.parse(textOf(result)) as { users: unknown[]; scanned: number };
+    assert.deepEqual(parsed.users, [ADA]);
     // Deactivated Bob is excluded from the scanned set.
     expect(parsed.scanned).toBe(1);
   });
@@ -502,6 +512,14 @@ describe('tool behavior', () => {
     });
     const parsed = JSON.parse(textOf(result)) as { users: { id: string }[] };
     expect(parsed.users.map((u) => u.id)).toEqual(['U2']);
+  });
+
+  test('get_user_profile preserves Slack user fields in TOON', async () => {
+    const result = await ctx.client.callTool({
+      name: 'get_user_profile',
+      arguments: { user: 'U1', format: 'toon' },
+    });
+    assert.deepEqual(decode(textOf(result)), ADA);
   });
 
   test('upload_file rejects when both content and file_path are given', async () => {
